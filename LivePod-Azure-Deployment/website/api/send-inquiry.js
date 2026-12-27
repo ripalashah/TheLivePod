@@ -10,7 +10,27 @@ const allowedServices = [
 ];
 
 let credential;
+const replyHistory = new Map();
 
+function allowAutoReply(email) {
+    const now = Date.now();
+    const duration = 60 * 60 * 1000;
+
+    for (const [address, timestamp] of replyHistory) {
+        if (now - timestamp >= duration) {
+            replyHistory.delete(address);
+        }
+    }
+
+    const key = email.trim().toLowerCase();
+
+    if (replyHistory.has(key) || replyHistory.size >= 20) {
+        return false;
+    }
+
+    replyHistory.set(key, now);
+    return true;
+}
 function response(status, message) {
     return {
         status,
@@ -197,11 +217,162 @@ app.http("send-inquiry", {
             );
 
             if (result.status !== 202) {
-                context.error("Graph mail request failed:", result.status);
-                return response(502, "Unable to submit inquiry.");
-            }
+    context.error("Graph mail request failed:", result.status);
+    return response(502, "Unable to submit inquiry.");
+}
 
-            return response(200, "Your inquiry has been accepted.");
+// Send customer acknowledgment.
+const customerEmail = data.email.trim();
+
+const testRecipientAllowed =
+    !env.AUTO_REPLY_TEST_EMAIL ||
+    customerEmail.toLowerCase() ===
+        env.AUTO_REPLY_TEST_EMAIL.trim().toLowerCase();
+
+if (
+    env.AUTO_REPLY_ENABLED === "true" &&
+    testRecipientAllowed &&
+    customerEmail.toLowerCase() !== env.MAIL_FROM.toLowerCase() &&
+    customerEmail.toLowerCase() !== env.MAIL_TO.toLowerCase() &&
+    allowAutoReply(customerEmail)
+) {
+    try {
+        const acknowledgment = {
+            message: {
+                subject: "Thank you for contacting LivePod — Inquiry Received",
+
+                body: {
+                    contentType: "HTML",
+                    content: `
+                    <div style="background:#f1f5f9;padding:24px;font-family:Arial,sans-serif;">
+                        <div style="max-width:600px;margin:auto;background:#ffffff;
+                                    border-radius:12px;overflow:hidden;">
+
+                            <div style="background:#0b132b;padding:30px;text-align:center;">
+                                <h1 style="color:#ffffff;margin:0;font-size:36px;">
+                                    Live<span style="color:#3b82f6;">Pod</span>
+                                </h1>
+                                <p style="color:#cbd5e1;font-size:12px;letter-spacing:2px;">
+                                    PRODUCTION WITHOUT BOUNDARIES
+                                </p>
+                            </div>
+
+                            <div style="padding:30px;color:#334155;line-height:1.7;">
+
+                                <h2 style="color:#0b132b;text-align:center;">
+                                    Inquiry Received!
+                                </h2>
+
+                                <p>Hello,</p>
+
+                                <p>
+                                    Thank you for considering <strong>LivePod</strong>
+                                    for your upcoming event.
+                                </p>
+
+                                <p>
+                                    Our team will review your production
+                                    requirements and contact you to discuss
+                                    availability and next steps.
+                                </p>
+
+                                <div style="background:#eff6ff;padding:20px;border-radius:8px;">
+                                    <strong style="color:#0b132b;">
+                                        Our Production Services
+                                    </strong>
+
+                                    <ul>
+                                        <li>Multicamera live production</li>
+                                        <li>Event live streaming and recording</li>
+                                        <li>Portable broadcast studio</li>
+                                        <li>Video editing and motion graphics</li>
+                                    </ul>
+                                </div>
+
+                                <p>
+                                    We look forward to bringing your
+                                    story to every screen.
+                                </p>
+
+                                <p>
+                                    Best regards,<br>
+                                    <strong>The LivePod Team</strong>
+                                </p>
+
+                            </div>
+
+                            <div style="background:#0b132b;color:#ffffff;
+                                        padding:24px;text-align:center;">
+
+                                <p>
+                                    <a href="mailto:quotes@thelivepod.com"
+                                       style="color:#ffffff;">
+                                        quotes@thelivepod.com
+                                    </a>
+                                </p>
+
+                                <p>
+                                    <a href="https://thelivepod.com"
+                                       style="color:#60a5fa;">
+                                        www.thelivepod.com
+                                    </a>
+                                </p>
+
+                                <p style="font-size:11px;color:#cbd5e1;">
+                                    This automated acknowledgment does
+                                    not confirm a booking. If you did
+                                    not submit an inquiry, please
+                                    disregard this message.
+                                </p>
+
+                            </div>
+
+                        </div>
+                    </div>
+                    `
+                },
+
+                toRecipients: [
+                    {
+                        emailAddress: {
+                            address: customerEmail
+                        }
+                    }
+                ]
+            },
+
+            saveToSentItems: true
+        };
+
+        const confirmationResult = await fetch(
+            `https://graph.microsoft.com/v1.0/users/${sender}/sendMail`,
+            {
+                method: "POST",
+                headers: {
+                    Authorization: `Bearer ${token.token}`,
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify(acknowledgment),
+                signal: AbortSignal.timeout(8000)
+            }
+        );
+
+        if (confirmationResult.status !== 202) {
+            context.warn(
+                "Customer acknowledgment was not accepted:",
+                confirmationResult.status
+            );
+        }
+
+    } catch (error) {
+        context.warn(
+            "Customer acknowledgment failed:",
+            error.name
+        );
+    }
+}
+
+return response(200, "Your inquiry has been accepted.");
 
         } catch (error) {
             context.error("Inquiry processing failed:", error.name);
