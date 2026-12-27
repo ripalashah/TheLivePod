@@ -1,6 +1,6 @@
 const { app } = require("@azure/functions");
 const { ClientCertificateCredential } = require("@azure/identity");
-
+const { randomUUID } = require("node:crypto");
 const allowedServices = [
     "Multicamera production",
     "Live streaming",
@@ -157,9 +157,111 @@ app.http("send-inquiry", {
                 typeof value === "string"
                     ? value.trim().slice(0, max)
                     : "Not specified";
+            // Generate a unique inquiry reference.
+const year = new Date().getUTCFullYear();
 
+const inquiryReference =
+    `LP-${year}-${randomUUID().replace(/-/g, "").toUpperCase()}`;
+
+let listSaved = false;
+
+// Validate SharePoint choice values.
+const allowedEventTypes = [
+    "Cultural event",
+    "Corporate event",
+    "Concert / performance",
+    "Private event",
+    "Other"
+];
+
+if (!allowedEventTypes.includes(data.type)) {
+    return response(400, "Invalid event type.");
+}
+
+const listFields = {
+    Title: inquiryReference,
+    CustomerName: data.name.trim(),
+    CustomerEmail: data.email.trim(),
+    Organization: optional(data.organization),
+    Phone: optional(data.phone),
+    EventType: data.type,
+    EventLocation: optional(data.location),
+    Services: data.services.join(", "),
+    EventDetails: data.details,
+    InquiryStatus: "New",
+    PaymentStatus: "Not Invoiced"
+};
+
+// Include the event date only when provided and valid.
+if (data.date) {
+    if (
+        typeof data.date !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(data.date)
+    ) {
+        return response(400, "Invalid event date.");
+    }
+
+    const eventDate = new Date(`${data.date}T12:00:00Z`);
+
+    if (
+        Number.isNaN(eventDate.getTime()) ||
+        eventDate.toISOString().slice(0, 10) !== data.date
+    ) {
+        return response(400, "Invalid event date.");
+    }
+
+    listFields.EventDate = eventDate.toISOString();
+}
+
+// Save the inquiry to Microsoft Lists.
+try {
+    if (!env.SHAREPOINT_SITE_ID || !env.SHAREPOINT_LIST_ID) {
+        throw new Error("SharePoint settings missing.");
+    }
+
+    const siteId = encodeURIComponent(
+        env.SHAREPOINT_SITE_ID
+    );
+
+    const listId = encodeURIComponent(
+        env.SHAREPOINT_LIST_ID
+    );
+
+    const listResult = await fetch(
+        `https://graph.microsoft.com/v1.0/sites/${siteId}/lists/${listId}/items`,
+        {
+            method: "POST",
+            headers: {
+                Authorization: `Bearer ${token.token}`,
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                fields: listFields
+            }),
+            signal: AbortSignal.timeout(8000)
+        }
+    );
+
+    listSaved = listResult.status === 201;
+
+    if (!listSaved) {
+        context.error(
+            "SharePoint inquiry creation failed:",
+            listResult.status
+        );
+    }
+
+} catch (error) {
+    context.error(
+        "SharePoint inquiry processing error:",
+        error.name
+    );
+}
             const emailBody = [
                 "NEW LIVEPOD EVENT INQUIRY",
+                "",
+                 `Inquiry Reference: ${inquiryReference}`,
+                `Microsoft Lists: ${listSaved ? "Saved" : "Not saved or not confirmed - please investigate"}`,
                 "",
                 `Name: ${data.name}`,
                 `Email: ${data.email}`,
@@ -176,7 +278,7 @@ app.http("send-inquiry", {
 
             const message = {
                 message: {
-                    subject: "LivePod - New Event Inquiry",
+                    subject: `LivePod - New Event Inquiry - ${inquiryReference}`,
                     body: {
                         contentType: "Text",
                         content: emailBody
@@ -216,9 +318,24 @@ app.http("send-inquiry", {
                 }
             );
 
-            if (result.status !== 202) {
-    context.error("Graph mail request failed:", result.status);
-    return response(502, "Unable to submit inquiry.");
+           if (result?.status !== 202) {
+
+    context.error(
+        "Graph mail request failed:",
+        result?.status || "Network error"
+    );
+
+    if (listSaved) {
+        return response(
+            200,
+            "Your inquiry has been saved."
+        );
+    }
+
+    return response(
+        502,
+        "Unable to submit inquiry."
+    );
 }
 
 // Send customer acknowledgment.
