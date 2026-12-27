@@ -316,7 +316,7 @@ try {
                     body: JSON.stringify(message),
                     signal: AbortSignal.timeout(12000)
                 }
-            );
+            ).catch(() => null);
 
            if (result?.status !== 202) {
 
